@@ -248,13 +248,19 @@ static int _set_dspp_pcc_feature(struct sde_hw_dspp *hw_dspp,
 				struct sde_hw_cp_cfg *hw_cfg,
 				struct sde_crtc *hw_crtc)
 {
-	int ret = 0;
+	struct sde_hw_cp_cfg cfg = *hw_cfg;
+	struct drm_msm_pcc pcc;
 
 	if (!hw_dspp || !hw_dspp->ops.setup_pcc)
-		ret = -EINVAL;
-	else
-		hw_dspp->ops.setup_pcc(hw_dspp, hw_cfg);
-	return ret;
+		return -EINVAL;
+	if (cfg.payload && cfg.len != sizeof(pcc))
+		return -EINVAL;
+	if (sde_kcal_apply_pcc(&hw_crtc->kcal, cfg.payload, &pcc)) {
+		cfg.payload = &pcc;
+		cfg.len = sizeof(pcc);
+	}
+	hw_dspp->ops.setup_pcc(hw_dspp, &cfg);
+	return 0;
 }
 
 static int _set_dspp_igc_feature(struct sde_hw_dspp *hw_dspp,
@@ -287,14 +293,20 @@ static int _set_dspp_hsic_feature(struct sde_hw_dspp *hw_dspp,
 				 struct sde_hw_cp_cfg *hw_cfg,
 				 struct sde_crtc *hw_crtc)
 {
-	int ret = 0;
+	struct sde_hw_cp_cfg cfg = *hw_cfg;
+	struct drm_msm_pa_hsic hsic;
 
 	if (!hw_dspp || !hw_dspp->ops.setup_pa_hsic)
-		ret = -EINVAL;
-	else
-		hw_dspp->ops.setup_pa_hsic(hw_dspp, hw_cfg);
+		return -EINVAL;
+	if (cfg.payload && cfg.len != sizeof(hsic))
+		return -EINVAL;
+	if (sde_kcal_apply_hsic(&hw_crtc->kcal, cfg.payload, &hsic)) {
+		cfg.payload = &hsic;
+		cfg.len = sizeof(hsic);
+	}
+	hw_dspp->ops.setup_pa_hsic(hw_dspp, &cfg);
 
-	return ret;
+	return 0;
 }
 
 
@@ -1287,6 +1299,7 @@ void sde_cp_crtc_init(struct drm_crtc *crtc)
 		"dspp_caps", DRM_MODE_PROP_IMMUTABLE, CRTC_PROP_DSPP_INFO);
 
 	mutex_init(&sde_crtc->crtc_cp_lock);
+	sde_crtc->kcal = (struct sde_kcal)SDE_KCAL_DEFAULTS;
 	INIT_LIST_HEAD(&sde_crtc->cp_active_list);
 	INIT_LIST_HEAD(&sde_crtc->cp_dirty_list);
 	INIT_LIST_HEAD(&sde_crtc->cp_feature_list);
@@ -1699,9 +1712,9 @@ static void _sde_cp_crtc_commit_feature(struct sde_cp_node *prop_node,
 
 	if (prop_node->feature == SDE_CP_CRTC_DSPP_PCC) {
 		blob = prop_node->blob_ptr;
-		pcc_cfg = blob->data;
+		pcc_cfg = blob ? blob->data : NULL;
 
-                if (!(pcc_cfg->r.c == 0 && pcc_cfg->g.c == 0 && pcc_cfg->b.c == 0)) {
+		if (pcc_cfg && (pcc_cfg->r.c || pcc_cfg->g.c || pcc_cfg->b.c)) {
                         sde_crtc_state->color_invert_on = true;
 		        if (sde_is_fod_pressed(&sde_crtc->base)) {
 				hw_cfg.payload = NULL;
@@ -1748,6 +1761,12 @@ static void _sde_cp_crtc_commit_feature(struct sde_cp_node *prop_node,
 			return;
 		}
 	}
+
+	/* Retain KCAL-only features so idle power collapse restores them too. */
+	if (prop_node->feature == SDE_CP_CRTC_DSPP_PCC)
+		feature_enabled |= sde_kcal_rgb_enabled(&sde_crtc->kcal);
+	else if (prop_node->feature == SDE_CP_CRTC_DSPP_HSIC)
+		feature_enabled |= sde_kcal_hsic_enabled(&sde_crtc->kcal);
 
 	if (feature_enabled) {
 		DRM_DEBUG_DRIVER("Add feature to active list %d\n",
@@ -2158,6 +2177,9 @@ void sde_cp_crtc_apply_properties(struct drm_crtc *crtc)
 	bool need_flush = false;
 	struct sde_crtc_state *cstate;
 	bool disable_pending_cp = false;
+	struct sde_kcal kcal;
+	bool fod;
+	u64 generation;
 
 	if (!crtc || !crtc->dev) {
 		DRM_ERROR("invalid crtc %pK dev %pK\n", crtc,
@@ -2185,6 +2207,31 @@ void sde_cp_crtc_apply_properties(struct drm_crtc *crtc)
 
 	_sde_cp_flush_properties(crtc);
 	mutex_lock(&sde_crtc->crtc_cp_lock);
+	sde_kcal_get(&kcal);
+	/* The refresh worker applies parameter changes to a full panel frame. */
+	if (!sde_kms_rect_is_null(&cstate->crtc_roi))
+		kcal = sde_crtc->kcal;
+	fod = sde_is_fod_pressed(crtc);
+	generation = kcal.generation;
+	/* Calibration must not dim or recolor the fingerprint illumination. */
+	if (fod) {
+		kcal = (struct sde_kcal)SDE_KCAL_DEFAULTS;
+		kcal.generation = generation;
+	}
+	if (!sde_kcal_equal(&kcal, &sde_crtc->kcal) ||
+			fod != sde_crtc->kcal_fod) {
+		list_for_each_entry(prop_node, &sde_crtc->cp_feature_list,
+				cp_feature_list) {
+			if (prop_node->feature != SDE_CP_CRTC_DSPP_PCC &&
+					prop_node->feature != SDE_CP_CRTC_DSPP_HSIC)
+				continue;
+			list_del_init(&prop_node->cp_active_list);
+			list_move_tail(&prop_node->cp_dirty_list,
+					&sde_crtc->cp_dirty_list);
+		}
+	}
+	sde_crtc->kcal = kcal;
+	sde_crtc->kcal_fod = fod;
 	_sde_clear_ltm_merge_mode(sde_crtc);
 
 	disable_pending_cp = sde_crtc->disable_pending_cp;
@@ -2763,6 +2810,9 @@ void sde_cp_crtc_suspend(struct drm_crtc *crtc)
 	}
 
 	sde_cp_crtc_mark_features_dirty(crtc);
+	mutex_lock(&sde_crtc->crtc_cp_lock);
+	sde_crtc->kcal.generation = U64_MAX;
+	mutex_unlock(&sde_crtc->crtc_cp_lock);
 
 	spin_lock_irqsave(&sde_crtc->ltm_lock, irq_flags);
 	sde_crtc->ltm_hist_en = false;

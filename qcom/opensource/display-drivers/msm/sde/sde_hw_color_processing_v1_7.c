@@ -279,10 +279,7 @@ void sde_setup_dspp_pa_hsic_v17(struct sde_hw_dspp *ctx, void *cfg)
 {
 	struct sde_hw_cp_cfg *hw_cfg = cfg;
 	struct drm_msm_pa_hsic *hsic_cfg;
-	u32 hue = 0;
-	u32 sat = 0;
-	u32 val = 0;
-	u32 cont = 0;
+	u32 opcode, base;
 
 	if (!ctx || !cfg) {
 		DRM_ERROR("invalid param ctx %pK cfg %pK\n", ctx, cfg);
@@ -296,24 +293,38 @@ void sde_setup_dspp_pa_hsic_v17(struct sde_hw_dspp *ctx, void *cfg)
 		return;
 	}
 
-	if (!hw_cfg->payload) {
-		DRM_DEBUG_DRIVER("disable pa hsic feature\n");
-	} else {
-		hsic_cfg = hw_cfg->payload;
-		if (hsic_cfg->flags & PA_HSIC_HUE_ENABLE)
-			hue = hsic_cfg->hue;
-		if (hsic_cfg->flags & PA_HSIC_SAT_ENABLE)
-			sat = hsic_cfg->saturation;
-		if (hsic_cfg->flags & PA_HSIC_VAL_ENABLE)
-			val = hsic_cfg->value;
-		if (hsic_cfg->flags & PA_HSIC_CONT_ENABLE)
-			cont = hsic_cfg->contrast;
+	base = ctx->cap->sblk->hsic.base;
+	opcode = SDE_REG_READ(&ctx->hw, base);
+	opcode &= ~(DSPP_OP_PA_HUE_EN | DSPP_OP_PA_SAT_EN |
+		DSPP_OP_PA_VAL_EN | DSPP_OP_PA_CONT_EN);
+	hsic_cfg = hw_cfg->payload;
+	if (hsic_cfg) {
+		if (hsic_cfg->flags & PA_HSIC_HUE_ENABLE) {
+			SDE_REG_WRITE(&ctx->hw, base + PA_HUE_DSPP_OFF,
+				hsic_cfg->hue & PA_HUE_MASK);
+			opcode |= DSPP_OP_PA_HUE_EN;
+		}
+		if (hsic_cfg->flags & PA_HSIC_SAT_ENABLE) {
+			SDE_REG_WRITE(&ctx->hw, base + PA_SAT_DSPP_OFF,
+				hsic_cfg->saturation & PA_SAT_MASK);
+			opcode |= DSPP_OP_PA_SAT_EN;
+		}
+		if (hsic_cfg->flags & PA_HSIC_VAL_ENABLE) {
+			SDE_REG_WRITE(&ctx->hw, base + PA_VAL_DSPP_OFF,
+				hsic_cfg->value & PA_VAL_MASK);
+			opcode |= DSPP_OP_PA_VAL_EN;
+		}
+		if (hsic_cfg->flags & PA_HSIC_CONT_ENABLE) {
+			SDE_REG_WRITE(&ctx->hw, base + PA_CONT_DSPP_OFF,
+				hsic_cfg->contrast & PA_CONT_MASK);
+			opcode |= DSPP_OP_PA_CONT_EN;
+		}
 	}
-
-	__setup_pa_hue(&ctx->hw, &ctx->cap->sblk->hsic, hue, DSPP);
-	__setup_pa_sat(&ctx->hw, &ctx->cap->sblk->hsic, sat, DSPP);
-	__setup_pa_val(&ctx->hw, &ctx->cap->sblk->hsic, val, DSPP);
-	__setup_pa_cont(&ctx->hw, &ctx->cap->sblk->hsic, cont, DSPP);
+	if (PA_DSPP_DISABLE_REQUIRED(opcode))
+		opcode &= ~DSPP_OP_PA_EN;
+	else
+		opcode |= DSPP_OP_PA_EN;
+	SDE_REG_WRITE(&ctx->hw, base, opcode);
 }
 
 void sde_setup_dspp_sixzone_v17(struct sde_hw_dspp *ctx, void *cfg)

@@ -55,6 +55,7 @@
 #include "msm_mmu.h"
 #include "sde_wb.h"
 #include "sde_dbg.h"
+#include "sde_kcal.h"
 
 /*
  * MSM driver version:
@@ -393,6 +394,7 @@ static int msm_drm_uninit(struct device *dev)
 	struct msm_vm_client_entry *client_entry, *tmp;
 	int i;
 
+	sde_kcal_destroy(ddev);
 	flush_workqueue(priv->wq);
 	pm_runtime_get_sync(dev);
 
@@ -926,6 +928,7 @@ static int msm_drm_component_init(struct device *dev)
 	}
 
 	drm_kms_helper_poll_init(ddev);
+	sde_kcal_init(ddev);
 
 	return 0;
 

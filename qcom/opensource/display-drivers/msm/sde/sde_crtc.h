@@ -31,6 +31,7 @@
 #include "sde_hw_ds.h"
 #include "sde_color_processing.h"
 #include "sde_encoder.h"
+#include "sde_kcal.h"
 
 #define SDE_CRTC_NAME_SIZE	12
 
@@ -392,6 +393,8 @@ struct sde_crtc {
 
 	struct mutex crtc_lock;
 	struct mutex crtc_cp_lock;
+	struct sde_kcal kcal;
+	bool kcal_fod;
 
 	atomic_t frame_pending;
 	struct sde_crtc_frame_event frame_events[SDE_CRTC_EVENT_SIZE];
